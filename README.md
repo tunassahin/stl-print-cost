@@ -1,2 +1,64 @@
-# stl-print-cost
-Quote an FDM 3D print straight from an STL: mesh volume, surface area, filament mass, print time and price. ASCII + binary STL, tested.
+# stlcost — Quote a 3D Print Straight from an STL
+
+![tests](https://github.com/tunassahin/stl-print-cost/actions/workflows/tests.yml/badge.svg)
+
+A small command-line tool for pricing FDM prints before slicing — built for quoting customer orders in my 3D printing side business. Give it an STL, get back volume, filament mass, a rough print time and a price — in under a second, for any number of copies.
+
+```text
+$ python stlcost.py examples/calibration_cube_20mm.stl --copies 10
+part        : calibration_cube_20mm.stl  (20.0 x 20.0 x 20.0 mm)
+volume      : 8.00 cm^3   area: 24.0 cm^2
+filament    : 39.04 cm^3  ->  48.4 g PLA  (x10)
+print time  : ~3.6 h (rough)
+cost        : material 0.97 + machine 1.81
+price       : 3.61  (margin 30%)
+```
+
+## How it works
+
+1. **Parse the STL** — binary or ASCII, detected automatically from the file layout.
+2. **Mesh geometry** — volume by the divergence theorem (sum of signed tetrahedra from each facet to the origin), surface area from facet cross products, bounding box.
+3. **Filament model**
+   - shell volume = surface area × wall thickness *(capped at the part volume for thin parts)*
+   - filament volume = shell + infill × (volume − shell)
+   - mass = filament volume × material density (PLA, PETG, ABS, ASA, TPU, Nylon)
+4. **Time & price** — print time from an effective volumetric rate (calibrate it against your own slicer), then `(material + machine time) × (1 + margin)`.
+
+It is deliberately a fast *estimate*, not a slicer: the goal is a quick, consistent quote that you can calibrate once against your printer.
+
+## Usage
+
+```bash
+pip install numpy
+python stlcost.py part.stl --material PETG --infill 0.3 --price 25 --copies 4
+python stlcost.py -h        # all options: wall, rate, machine cost/h, margin
+```
+
+```python
+import stlcost
+q = stlcost.quote(stlcost.read_stl("part.stl"), material="PLA", infill=0.2)
+print(q.mass_g, q.price)
+```
+
+### Calibrating print time
+
+Slice one typical part in your slicer, note the filament volume and the time, and set `--rate` = filament mm³ / seconds. The default (3 mm³/s) is a middle value for a 0.4 mm nozzle at normal quality.
+
+## Tests
+
+```bash
+pip install numpy pytest
+pytest
+```
+
+Tests cover exact box volumes and areas, translation invariance, ASCII/binary round trips, solid vs. thin-shell parts, and price scaling with copies and margin. They run on every push via GitHub Actions.
+
+## Roadmap
+
+- Support material estimate from overhang area
+- Detect non-watertight meshes and warn
+- Batch mode: quote a whole folder into a CSV
+
+## License
+
+MIT
