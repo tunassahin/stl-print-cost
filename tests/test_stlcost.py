@@ -1,0 +1,53 @@
+import numpy as np
+import pytest
+
+import stlcost
+
+
+def test_box_volume_area_bbox():
+    t = stlcost.box_mesh(10, 20, 30)
+    assert stlcost.volume(t) == pytest.approx(6000)
+    assert stlcost.surface_area(t) == pytest.approx(2 * (200 + 300 + 600))
+    assert np.allclose(stlcost.bounding_box(t), [10, 20, 30])
+
+
+def test_volume_independent_of_position():
+    t = stlcost.box_mesh(5, 5, 5) + np.array([100.0, -40.0, 7.0])
+    assert stlcost.volume(t) == pytest.approx(125)
+
+
+@pytest.mark.parametrize("writer", ["ascii", "binary"])
+def test_round_trip(tmp_path, writer):
+    t = stlcost.box_mesh(12, 7, 3)
+    p = tmp_path / "part.stl"
+    getattr(stlcost, f"write_{writer}_stl")(p, t)
+    back = stlcost.read_stl(p)
+    assert back.shape == t.shape
+    assert stlcost.volume(back) == pytest.approx(252, rel=1e-6)
+
+
+def test_solid_print_uses_full_volume():
+    q = stlcost.quote(stlcost.box_mesh(10, 10, 10), "PLA", infill=1.0)
+    assert q.filament_cm3 == pytest.approx(1.0)
+    assert q.mass_g == pytest.approx(1.24)
+
+
+def test_thin_part_is_all_shell():
+    # 1 mm plate: shell volume would exceed part volume, so it is capped
+    q = stlcost.quote(stlcost.box_mesh(50, 50, 1), infill=0.0, wall=1.2)
+    assert q.filament_cm3 == pytest.approx(2.5)
+
+
+def test_copies_and_margin_scale_price():
+    t = stlcost.box_mesh(20, 20, 20)
+    one = stlcost.quote(t, margin=0.0)
+    ten = stlcost.quote(t, margin=0.0, copies=10)
+    assert ten.price == pytest.approx(10 * one.price)
+    assert stlcost.quote(t, margin=0.5).price == pytest.approx(1.5 * one.price)
+
+
+def test_bad_inputs():
+    with pytest.raises(ValueError):
+        stlcost.quote(stlcost.box_mesh(1, 1, 1), infill=1.5)
+    with pytest.raises(KeyError):
+        stlcost.quote(stlcost.box_mesh(1, 1, 1), material="WOOD")
