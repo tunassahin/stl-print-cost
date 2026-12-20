@@ -1,8 +1,8 @@
-# stlcost — Quote a 3D Print Straight from an STL
+# stlcost — Estimate a 3D Print Straight from an STL
 
 ![tests](https://github.com/tunassahin/stl-print-cost/actions/workflows/tests.yml/badge.svg)
 
-A small command-line tool for pricing FDM prints before slicing — built for quoting customer orders in my 3D printing side business. Give it an STL, get back volume, filament mass, a rough print time and a price — in under a second, for any number of copies.
+A small command-line tool that estimates an FDM print before slicing. Give it an STL, get back volume, filament mass, a rough print time and a cost, in under a second, for any number of copies. Handy for comparing design variants or planning a batch before opening a slicer.
 
 ```text
 $ python stlcost.py examples/calibration_cube_20mm.stl --copies 10
@@ -24,7 +24,7 @@ price       : 3.61  (margin 30%)
    - mass = filament volume × material density (PLA, PETG, ABS, ASA, TPU, Nylon)
 4. **Time & price** — print time from an effective volumetric rate (calibrate it against your own slicer), then `(material + machine time) × (1 + margin)`.
 
-It is deliberately a fast *estimate*, not a slicer: the goal is a quick, consistent quote that you can calibrate once against your printer.
+It is deliberately a fast *estimate*, not a slicer: the goal is a quick, consistent number that you can calibrate once against your printer.
 
 ## Usage
 
