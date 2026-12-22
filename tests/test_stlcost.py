@@ -51,3 +51,29 @@ def test_bad_inputs():
         stlcost.quote(stlcost.box_mesh(1, 1, 1), infill=1.5)
     with pytest.raises(KeyError):
         stlcost.quote(stlcost.box_mesh(1, 1, 1), material="WOOD")
+
+
+def test_padded_binary_and_upper_case_ascii_files_are_read(tmp_path):
+    t = stlcost.box_mesh(10, 20, 30)
+    a, b = tmp_path / "a.stl", tmp_path / "b.stl"
+    stlcost.write_binary_stl(a, t)
+    a.write_bytes(a.read_bytes() + b"\0\0")            # some exporters pad the file
+    stlcost.write_ascii_stl(b, t)
+    b.write_text(b.read_text().upper())
+    for p in (a, b):
+        assert stlcost.volume(stlcost.read_stl(p)) == pytest.approx(6000)
+
+
+def test_truncated_binary_file_is_rejected(tmp_path):
+    p = tmp_path / "t.stl"
+    stlcost.write_binary_stl(p, stlcost.box_mesh(10, 20, 30))
+    p.write_bytes(p.read_bytes()[:-30])
+    with pytest.raises(ValueError):
+        stlcost.read_stl(p)
+
+
+def test_nonsense_settings_are_rejected():
+    t = stlcost.box_mesh(10, 10, 10)
+    for kw in ({"copies": 0}, {"wall": -1}, {"rate_mm3_s": 0}):
+        with pytest.raises(ValueError):
+            stlcost.quote(t, **kw)

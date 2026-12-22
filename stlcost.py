@@ -34,12 +34,14 @@ def read_stl(path: str | Path) -> np.ndarray:
     data = Path(path).read_bytes()
     if len(data) >= 84:
         n = struct.unpack_from("<I", data, 80)[0]
-        if 84 + 50 * n == len(data):  # size matches the binary layout exactly
+        # An ASCII file read as binary gives an absurd n, so the size tells the two
+        # apart. Some exporters pad the end of a binary file with a few bytes.
+        if n > 0 and 0 <= len(data) - (84 + 50 * n) < 50:
             rec = np.dtype([("normal", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")])
             return np.frombuffer(data, dtype=rec, count=n, offset=84)["v"].astype(float)
     verts = [list(map(float, line.split()[1:4]))
              for line in data.decode("utf-8", errors="ignore").splitlines()
-             if line.strip().startswith("vertex")]
+             if line.strip().lower().startswith("vertex")]
     if not verts or len(verts) % 3:
         raise ValueError(f"{path}: not a valid STL file")
     return np.asarray(verts, dtype=float).reshape(-1, 3, 3)
@@ -109,6 +111,8 @@ def quote(tris: np.ndarray, material: str = "PLA", infill: float = 0.2,
     """Estimate filament, time and price for `copies` prints of a mesh."""
     if not 0.0 <= infill <= 1.0:
         raise ValueError("infill must be between 0 and 1")
+    if copies < 1 or wall < 0 or rate_mm3_s <= 0:
+        raise ValueError("copies must be at least 1, wall not negative and rate positive")
     density = MATERIALS[material.upper()]
     v = volume(tris)
     a = surface_area(tris)
