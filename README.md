@@ -1,8 +1,8 @@
-# stlcost — Estimate a 3D Print Straight from an STL
+# stlcost: estimate a 3D print from an STL
 
 ![tests](https://github.com/tunassahin/stl-print-cost/actions/workflows/tests.yml/badge.svg)
 
-A small command-line tool that estimates an FDM print before slicing. Give it an STL, get back volume, filament mass, a rough print time and a cost, in under a second, for any number of copies. Handy for comparing design variants or planning a batch before opening a slicer.
+A command-line tool that estimates an FDM print before you open a slicer. You give it an STL and it gives back volume, filament mass, a rough print time and a cost, in under a second, for any number of copies. There is a [browser version](https://tunasahin.com/projects/stl-print-cost/) too.
 
 ```text
 $ python stlcost.py examples/calibration_cube_20mm.stl --copies 10
@@ -16,15 +16,15 @@ price       : 3.61  (margin 30%)
 
 ## How it works
 
-1. **Parse the STL** — binary or ASCII, detected automatically from the file layout.
-2. **Mesh geometry** — volume by the divergence theorem (sum of signed tetrahedra from each facet to the origin), surface area from facet cross products, bounding box.
-3. **Filament model**
+1. It reads the STL, binary or ASCII, and detects which one from the file layout.
+2. The volume comes from the divergence theorem (sum of signed tetrahedra from each facet to the origin), the surface area from facet cross products.
+3. The filament model:
    - shell volume = surface area × wall thickness *(capped at the part volume for thin parts)*
    - filament volume = shell + infill × (volume − shell)
    - mass = filament volume × material density (PLA, PETG, ABS, ASA, TPU, Nylon)
-4. **Time & price** — print time from an effective volumetric rate (calibrate it against your own slicer), then `(material + machine time) × (1 + margin)`.
+4. The print time comes from one volumetric rate, and the price is `(material + machine time) × (1 + margin)`.
 
-It is deliberately a fast *estimate*, not a slicer: the goal is a quick, consistent number that you can calibrate once against your printer.
+The time is rough on purpose. Calibrate the rate once against your own slicer, as below.
 
 ## Usage
 
