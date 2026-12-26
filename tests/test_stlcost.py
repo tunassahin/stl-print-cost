@@ -77,3 +77,20 @@ def test_nonsense_settings_are_rejected():
     for kw in ({"copies": 0}, {"wall": -1}, {"rate_mm3_s": 0}):
         with pytest.raises(ValueError):
             stlcost.quote(t, **kw)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 1e30])
+def test_a_damaged_coordinate_gives_no_price(tmp_path, bad):
+    tris = stlcost.box_mesh(10, 20, 30)
+    tris[3, 1, 2] = bad
+    for write in (stlcost.write_binary_stl, stlcost.write_ascii_stl):
+        write(tmp_path / "bad.stl", tris)
+        with pytest.raises(ValueError, match="damaged"):
+            stlcost.read_stl(tmp_path / "bad.stl")
+
+
+@pytest.mark.parametrize("line", ["vertex 1 2", "vertex 1 2 x", "vertex"])
+def test_a_broken_text_file_is_refused(tmp_path, line):
+    (tmp_path / "bad.stl").write_text("solid a\n" + (line + "\n") * 3)
+    with pytest.raises(ValueError, match="not a valid STL"):
+        stlcost.read_stl(tmp_path / "bad.stl")

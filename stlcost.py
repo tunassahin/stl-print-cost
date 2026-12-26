@@ -29,8 +29,18 @@ MATERIALS = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21,
              "NYLON": 1.14}
 
 
+MAX_MM = 1e6                 # 1 km; a larger or undefined coordinate means a damaged file
+
+
 def read_stl(path: str | Path) -> np.ndarray:
     """Return triangles as an (n, 3, 3) float array (mm). Handles ASCII and binary."""
+    tris = _triangles(path)
+    if not (np.abs(tris) <= MAX_MM).all():               # also true for nan
+        raise ValueError(f"{path}: the file is damaged, a coordinate is not a usable number")
+    return tris
+
+
+def _triangles(path: str | Path) -> np.ndarray:
     data = Path(path).read_bytes()
     if len(data) >= 84:
         n = struct.unpack_from("<I", data, 80)[0]
@@ -39,10 +49,13 @@ def read_stl(path: str | Path) -> np.ndarray:
         if n > 0 and 0 <= len(data) - (84 + 50 * n) < 50:
             rec = np.dtype([("normal", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")])
             return np.frombuffer(data, dtype=rec, count=n, offset=84)["v"].astype(float)
-    verts = [list(map(float, line.split()[1:4]))
-             for line in data.decode("utf-8", errors="ignore").splitlines()
-             if line.strip().lower().startswith("vertex")]
-    if not verts or len(verts) % 3:
+    try:
+        verts = [list(map(float, line.split()[1:4]))
+                 for line in data.decode("utf-8", errors="ignore").splitlines()
+                 if line.strip().lower().startswith("vertex")]
+    except ValueError:
+        verts = []
+    if not verts or len(verts) % 3 or any(len(v) != 3 for v in verts):
         raise ValueError(f"{path}: not a valid STL file")
     return np.asarray(verts, dtype=float).reshape(-1, 3, 3)
 
@@ -140,8 +153,11 @@ def main() -> None:
     ap.add_argument("--copies", type=int, default=1)
     a = ap.parse_args()
 
-    q = quote(read_stl(a.stl), a.material, a.infill, a.wall, a.price, a.rate,
-              a.machine, a.margin, a.copies)
+    try:
+        q = quote(read_stl(a.stl), a.material, a.infill, a.wall, a.price, a.rate,
+                  a.machine, a.margin, a.copies)
+    except (OSError, ValueError) as e:
+        ap.error(str(e))
     x, y, z = q.bbox_mm
     print(f"part        : {Path(a.stl).name}  ({x} x {y} x {z} mm)")
     print(f"volume      : {q.volume_mm3 / 1000:.2f} cm^3   area: {q.area_mm2 / 100:.1f} cm^2")
