@@ -16,6 +16,23 @@ def test_volume_independent_of_position():
     assert stlcost.volume(t) == pytest.approx(125)
 
 
+@pytest.mark.parametrize("dtype,offset,dims", [
+    (np.float32, 5000, (10, 20, 0.5)),
+    (np.float64, 750000, (5.1, 5.1, 0.4)),
+])
+def test_translated_thin_part_keeps_volume_and_quote(dtype, offset, dims):
+    part = stlcost.box_mesh(*dims)
+    moved = (part + offset).astype(dtype)
+    moved.setflags(write=False)
+    q = stlcost.quote(moved)
+    assert q.volume_mm3 == pytest.approx(np.prod(dims))
+    assert q.price == pytest.approx(stlcost.quote(part).price)
+
+
+def test_empty_mesh_has_zero_volume():
+    assert stlcost.volume(np.empty((0, 3, 3))) == 0
+
+
 @pytest.mark.parametrize("writer", ["ascii", "binary"])
 def test_round_trip(tmp_path, writer):
     t = stlcost.box_mesh(12, 7, 3)
