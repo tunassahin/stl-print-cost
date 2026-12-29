@@ -227,3 +227,54 @@ def test_other_line_ends_and_a_name_with_an_accent(tmp_path, end):
     stlcost.write_ascii_stl(p, cube(), name="parca")
     p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes().replace(b"\n", end).replace(b"parca", b"par\xe7a"))
     assert stlcost.volume(stlcost.read_stl(p)) == pytest.approx(8000)
+
+
+# ---------------------------------------------------------------- parts that touch, and big files
+
+def many_triangles(tris, times):
+    """The same surface with every triangle cut in four, again and again."""
+    for _ in range(times):
+        a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+        ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+        tris = np.concatenate([np.stack(t, axis=1) for t in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
+    return tris
+
+
+def test_in_a_big_file_a_part_near_another_is_still_not_a_hollow():
+    v = np.array([[0, 0, 0], [128, 0, 0], [0, 128, 0], [0, 0, 128]], float)
+    corner = many_triangles(v[np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])], 7)
+    cubes = [turned(stlcost.box_mesh(6, 6, 6) + 64 + 7 * np.array([i, j, k]))
+             for i in range(9) for j in range(9) for k in range(8)]
+    q = stlcost.quote(np.concatenate([corner, *cubes]))
+    assert (q.volume_mm3, q.parts) == (pytest.approx(128**3 / 6 + 648 * 216), 649)
+
+
+@pytest.mark.parametrize("at", [(20, 20, 20), (20, 20, 0), (20.0000001, 20.0000001, 20.0000001)])
+def test_a_turned_part_that_touches_at_a_corner_or_an_edge(at):
+    q = stlcost.quote(np.concatenate([cube(), turned(cube(size=20 if at[2] == 0 else 10) + np.array(at, float))]))
+    assert (q.volume_mm3, q.parts) == (pytest.approx(16000 if at[2] == 0 else 9000), 2)
+
+
+def test_faces_on_top_of_each_other_are_reported():
+    for t in (np.concatenate([cube(), cube()]), np.concatenate([cube(), cube(20)])):
+        assert any("on top of each other" in n for n in stlcost.quote(t).warnings)
+    with pytest.raises(ValueError, match="no volume"):
+        stlcost.quote(np.concatenate([cube(), turned(cube(20))]))
+
+
+def test_an_empty_mesh_has_no_price():
+    with pytest.raises(ValueError, match="no volume"):
+        stlcost.quote(np.empty((0, 3, 3)))
+
+
+def test_a_rate_that_makes_the_time_endless():
+    with pytest.raises(ValueError, match="too large"):
+        stlcost.quote(cube(), rate_mm3_s=1e-310)
+
+
+def test_vertex_lines_without_facets_are_not_an_stl(tmp_path):
+    p = tmp_path / "a.stl"
+    stlcost.write_ascii_stl(p, cube())
+    p.write_text("solidxxx\n" + "\n".join(x for x in p.read_text().splitlines() if "vertex" in x))
+    with pytest.raises(ValueError, match="not a valid STL"):
+        stlcost.read_stl(p)

@@ -27,7 +27,7 @@ price       : 3.61  (markup 30%)
 
 The time is rough on purpose. Calibrate the rate once against your own slicer, as below.
 
-It warns you when the mesh isn't watertight or some faces point the wrong way, because the volume can then be far off. It also says when there is more than one part in the file: parts that overlap are not merged, so the volume they share counts twice.
+It warns you when the mesh isn't watertight or some faces point the wrong way, because the volume can then be far off. It warns you too when faces lie on top of each other, as when a part is in the file twice. It also says when there is more than one part in the file: parts that overlap are not merged, so the volume they share counts twice.
 
 ## Usage
 

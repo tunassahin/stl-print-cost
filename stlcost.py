@@ -56,9 +56,10 @@ def _triangles(path: str | Path) -> np.ndarray:
             return np.frombuffer(data, dtype=rec, count=n, offset=84)["v"].astype(float)
     # A byte that isn't text becomes U+FFFD: harmless in a name, but it spoils a number.
     text = data.decode("utf-8-sig", errors="replace").strip()
-    lines = [line.split() for line in re.split(r"\r\n|\r|\n", text)]
-    verts = [w[1:] for w in lines if w and w[0].lower() == "vertex"]
-    if (not text.lower().startswith("solid") or not verts or len(verts) % 3
+    lines = [w for line in re.split(r"\r\n|\r|\n", text) if (w := line.split())]
+    verts = [w[1:] for w in lines if w[0].lower() == "vertex"]
+    if (not text.lower().startswith("solid") or not verts
+            or len(verts) != 3 * sum(w[0].lower() == "facet" for w in lines)
             or any(len(v) != 3 or not all(map(NUMBER.fullmatch, v)) for v in verts)):
         raise ValueError(f"{path}: not a valid STL file")
     return np.asarray(verts, dtype=float).reshape(-1, 3, 3)
@@ -90,9 +91,25 @@ def _signed_volume(tris: np.ndarray, origin: np.ndarray) -> float:
     return float(np.einsum("ij,ij->i", t[:, 0], np.cross(t[:, 1], t[:, 2])).sum()) / 6.0
 
 
-def _shells(tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """For each triangle the number of its shell (triangles joined by corners), and for each
-    shell whether it is closed: every edge is used as often one way as the other."""
+def _join(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Number the groups that n things fall into when a[k] and b[k] belong together."""
+    root = np.arange(n)
+    while True:
+        ra, rb = root[a], root[b]
+        if (ra == rb).all():
+            return np.unique(root, return_inverse=True)[1]
+        np.minimum.at(root, np.maximum(ra, rb), np.minimum(ra, rb))
+        while (root[root] != root).any():
+            root = root[root]
+
+
+def _shells(tris: np.ndarray) -> tuple[np.ndarray, np.ndarray, bool]:
+    """For each triangle the number of its shell (-1 for one too thin to matter), for each shell
+    whether it is closed, and whether more than two triangles of a shell meet at an edge.
+
+    Triangles belong together when they share an edge. Two parts that touch at a corner or along
+    an edge stay two. Closed means that every edge is used as often one way as the other.
+    """
     pts = tris.reshape(-1, 3)
     lo = pts.min(axis=0)
     # Corners closer than a ten-millionth of the size are one corner: exporters leave round-off.
@@ -100,80 +117,104 @@ def _shells(tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     _, xy = np.unique(grid[:, 0] * 2**25 + grid[:, 1], return_inverse=True)
     _, idx = np.unique(xy.astype(np.int64) * 2**25 + grid[:, 2], return_inverse=True)
     idx = idx.reshape(-1, 3)
-    n = int(idx.max()) + 1
-    root = np.arange(n)
-    a, b = np.concatenate([idx[:, 0], idx[:, 1]]), np.concatenate([idx[:, 1], idx[:, 2]])
-    while True:
-        ra, rb = root[a], root[b]
-        if (ra == rb).all():
-            break
-        np.minimum.at(root, np.maximum(ra, rb), np.minimum(ra, rb))
-        while (root[root] != root).any():
-            root = root[root]
-    _, shell = np.unique(root[idx[:, 0]], return_inverse=True)
-
+    shell = np.full(len(tris), -1)
+    good = np.flatnonzero((idx[:, 0] != idx[:, 1]) & (idx[:, 1] != idx[:, 2]) & (idx[:, 2] != idx[:, 0]))
+    if not len(good):
+        return shell, np.zeros(0, dtype=bool), False
+    idx = idx[good]
     u, v = idx.ravel(), idx[:, [1, 2, 0]].ravel()
-    keys, edge = np.unique(np.minimum(u, v).astype(np.int64) * n + np.maximum(u, v), return_inverse=True)
-    net = np.bincount(edge, weights=np.sign(v - u), minlength=len(keys))
-    closed = np.ones(shell.max() + 1, dtype=bool)
-    closed[np.repeat(shell, 3)[net[edge] != 0]] = False
-    return shell, closed
+    tri = np.repeat(np.arange(len(good)), 3)
+    _, edge, uses = np.unique(np.minimum(u, v).astype(np.int64) * (int(idx.max()) + 1) + np.maximum(u, v),
+                              return_inverse=True, return_counts=True)
+    order = np.argsort(edge, kind="stable")
+    pair = order[uses[edge[order]] == 2].reshape(-1, 2)
+    part = _join(len(good), tri[pair[:, 0]], tri[pair[:, 1]])
+
+    def balance(part):
+        n = int(part.max()) + 1
+        key, k, count = np.unique(edge.astype(np.int64) * n + part[tri], return_inverse=True, return_counts=True)
+        net = np.bincount(k, weights=np.sign(v - u), minlength=len(key))
+        closed = np.ones(n, dtype=bool)
+        closed[(key % n)[net != 0]] = False
+        return closed, bool((count > 2).any())
+
+    closed, crowded = balance(part)
+    # Where more than two triangles meet at an edge, pieces that aren't closed alone go together.
+    many = order[(uses[edge[order]] > 2) & ~closed[part[tri[order]]]]
+    if len(many) > 1:
+        same = np.flatnonzero(edge[many][1:] == edge[many][:-1])
+        part = _join(int(part.max()) + 1, part[tri[many[same]]], part[tri[many[same + 1]]])[part]
+        closed, crowded = balance(part)
+    shell[good] = part
+    return shell, closed, crowded
 
 
-def _inside(point: np.ndarray, tris: np.ndarray) -> bool:
-    """Is the point inside this closed shell? From the solid angle the shell fills around it."""
-    a, b, c = (tris[:, k] - point for k in range(3))
-    la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
-    dot = lambda p, q: np.einsum("ij,ij->i", p, q)                       # noqa: E731
-    angle = 2 * np.arctan2(dot(a, np.cross(b, c)),
-                           la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb)
-    return abs(angle.sum()) > 2 * math.pi
+class _Solid:
+    """A closed shell, and whether a point is inside it."""
+
+    def __init__(self, tris: np.ndarray):
+        self.tris, self.volume = tris, _signed_volume(tris, tris[0, 0])
+        self.lo, self.hi = tris.min(axis=(0, 1)), tris.max(axis=(0, 1))
+        self.point = np.array([0.5127, 0.2931, 0.1942]) @ tris[0]        # on its surface, off the edges
+        self.box = None
+
+    def holds(self, point: np.ndarray) -> bool:
+        """Follow a vertical line up from the point and count the faces it goes in and out of."""
+        if self.box is None:
+            lo, hi = self.tris.min(axis=1), self.tris.max(axis=1)
+            self.box = lo[:, 0], hi[:, 0], lo[:, 1], hi[:, 1], hi[:, 2]
+        x0, x1, y0, y1, z1 = self.box
+        t = self.tris[(x0 <= point[0]) & (x1 >= point[0]) & (y0 <= point[1]) & (y1 >= point[1]) & (z1 >= point[2])] - point
+        x, y, z = t[:, :, 0], t[:, :, 1], t[:, :, 2]
+        c = x * np.roll(y, -1, axis=1) - np.roll(x, -1, axis=1) * y      # areas opposite corners 2, 0, 1
+        hit = (c > 0).all(axis=1) | (c < 0).all(axis=1)
+        c, z = c[hit], z[hit]
+        area = c.sum(axis=1)
+        height = (c[:, 1] * z[:, 0] + c[:, 2] * z[:, 1] + c[:, 0] * z[:, 2]) / area
+        return bool(np.sign(area[height > 0]).sum() != 0)
 
 
-def parts(tris: np.ndarray) -> tuple[list[tuple[float, float]], bool]:
-    """(volume, area) of every separate part, and whether the whole mesh is watertight.
+def parts(tris: np.ndarray) -> tuple[list[tuple[float, float]], list[str]]:
+    """(volume, area) of every separate part, and what is wrong with the mesh, if anything.
 
     A shell that faces the other way and sits inside a part is a hollow in it. One that faces
     the other way but stands on its own is a part whose triangles were written inside out.
     Triangles of shells that aren't closed are summed together, as well as that can be done.
     """
     tris = np.asarray(tris, dtype=float)
-    shell, closed = _shells(tris)
-    order = np.argsort(shell, kind="stable")
-    groups = np.split(tris[order], np.cumsum(np.bincount(shell))[:-1])
-    out, solid = [], []
+    if not len(tris):
+        return [], []
+    shell, closed, crowded = _shells(tris)
+    order = np.argsort(shell, kind="stable")[(shell < 0).sum():]
+    groups = np.split(tris[order], np.cumsum(np.bincount(shell[order]))[:-1]) if len(order) else []
+    out, notes = [], []
     if not closed.all():
+        notes.append("the mesh isn't watertight or some faces point the wrong way, so the volume can be far off")
         loose = np.concatenate([g for g, ok in zip(groups, closed) if not ok])
         pts = loose.reshape(-1, 3)
         out.append([abs(_signed_volume(loose, (pts.min(axis=0) + pts.max(axis=0)) / 2)), surface_area(loose)])
-    for g, ok in zip(groups, closed):
-        if ok:
-            solid.append((_signed_volume(g, g[0, 0]), g))
-    solid.sort(key=lambda s: -abs(s[0]))
-    if solid and min(s[0] for s in solid) < 0 < max(s[0] for s in solid):
-        lo = np.array([g.min(axis=(0, 1)) for _, g in solid])
-        hi = np.array([g.max(axis=(0, 1)) for _, g in solid])
-        size = np.array([len(g) for _, g in solid])
-        owner = [-1] * len(solid)                    # the part a shell is a hollow of, or -1
-        work = 0
-        for i, (v, g) in enumerate(solid):
-            for j in np.flatnonzero((lo[:i] <= lo[i]).all(axis=1) & (hi[:i] >= hi[i]).all(axis=1))[::-1]:
-                work += size[j]                      # with thousands of hollows the box has to do
-                if work > 2e7 or _inside(g[0, 0], solid[j][1]):
-                    if owner[j] < 0 and v * solid[j][0] < 0:
-                        owner[i] = int(j)
+    if crowded:
+        notes.append("more than two triangles meet at an edge, so some faces may lie on top of each other and count twice")
+    solid = sorted((_Solid(g) for g, ok in zip(groups, closed) if ok), key=lambda s: -abs(s.volume))
+    mixed = bool(solid) and min(s.volume for s in solid) < 0 < max(s.volume for s in solid)
+    if mixed:
+        lo, hi = np.array([s.lo for s in solid]), np.array([s.hi for s in solid])
+    own = []                                         # the part a shell is, or None for a hollow
+    for i, s in enumerate(solid):
+        around = None
+        if mixed:                                    # the smallest shell around this one
+            for j in np.flatnonzero((lo[:i] <= s.lo).all(axis=1) & (hi[:i] >= s.hi).all(axis=1))[::-1]:
+                if solid[j].holds(s.point):
+                    around = j
                     break
-    else:
-        owner = [-1] * len(solid)
-    at = {}
-    for i, (v, g) in enumerate(solid):
-        if owner[i] < 0:
-            at[i] = len(out)
-            out.append([abs(v), surface_area(g)])
+        if around is not None and own[around] and s.volume * solid[around].volume < 0:
+            own[around][0] -= abs(s.volume)
+            own[around][1] += surface_area(s.tris)
+            own.append(None)
         else:
-            out[at[owner[i]]][0] -= abs(v)
-            out[at[owner[i]]][1] += surface_area(g)
-    return [(max(v, 0.0), float(a)) for v, a in out], bool(closed.all())
+            own.append([abs(s.volume), surface_area(s.tris)])
+            out.append(own[-1])
+    return [(max(v, 0.0), float(a)) for v, a in out], notes
 
 
 def volume(tris: np.ndarray) -> float:
@@ -235,9 +276,9 @@ def quote(tris: np.ndarray, material: str = "PLA", infill: float = 0.2,
     if price_per_kg < 0 or machine_per_hour < 0 or margin < -1:
         raise ValueError("price and machine cost can't be negative, and markup not below -1")
     density = MATERIALS[material.upper()]
-    bodies, watertight = parts(tris)
+    bodies, notes = parts(tris)
     v, a = math.fsum(b[0] for b in bodies), math.fsum(b[1] for b in bodies)
-    if v <= 0:
+    if v <= 1e-12 * a**1.5:                          # nothing, or nothing but round-off
         raise ValueError("this mesh has no volume")
     # The cap is per part: what a thin plate can't take as wall isn't wall in the part next to it.
     shell = math.fsum(min(area * wall, vol) for vol, area in bodies)
@@ -246,9 +287,8 @@ def quote(tris: np.ndarray, material: str = "PLA", infill: float = 0.2,
     hours = fil_mm3 / rate_mm3_s / 3600.0
     mat_cost = mass / 1000.0 * price_per_kg
     mach_cost = hours * machine_per_hour
-    notes = []
-    if not watertight:
-        notes.append("the mesh isn't watertight or some faces point the wrong way, so the volume can be far off")
+    if not math.isfinite((mat_cost + mach_cost) * (1.0 + margin)):
+        raise ValueError("these settings give a time or a price that is too large to be real")
     if len(bodies) > 1:
         notes.append(f"{len(bodies)} separate parts; if they overlap, the shared volume counts twice")
     return Quote(v, a, tuple(np.round(bounding_box(tris), 2)), fil_mm3 / 1000.0,
