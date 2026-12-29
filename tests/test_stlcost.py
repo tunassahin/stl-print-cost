@@ -94,3 +94,136 @@ def test_a_broken_text_file_is_refused(tmp_path, line):
     (tmp_path / "bad.stl").write_text("solid a\n" + (line + "\n") * 3)
     with pytest.raises(ValueError, match="not a valid STL"):
         stlcost.read_stl(tmp_path / "bad.stl")
+
+
+# ---------------------------------------------------------------- several parts in one file
+
+def cube(at=0.0, size=20.0):
+    return stlcost.box_mesh(size, size, size) + np.array([at, 0.0, 0.0])
+
+
+def turned(t):
+    return t[:, ::-1]
+
+
+def test_a_part_written_inside_out_does_not_cancel_the_one_next_to_it():
+    q = stlcost.quote(np.concatenate([cube(), turned(cube(30))]))
+    assert q.volume_mm3 == pytest.approx(16000)
+    assert q.parts == 2
+    assert stlcost.volume(turned(cube())) == pytest.approx(8000)
+
+
+def test_every_part_has_its_own_wall():
+    plate = stlcost.box_mesh(20, 20, 1) + np.array([30.0, 0, 0])
+    alone = sum(stlcost.quote(t).filament_cm3 for t in (cube(), plate))
+    assert alone == pytest.approx(3.904 + 0.4)
+    assert stlcost.quote(np.concatenate([cube(), plate])).filament_cm3 == pytest.approx(alone)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_hollow_is_taken_out_and_a_loose_part_in_it_counts(flip):
+    hollow = turned(stlcost.box_mesh(10, 10, 10) + 5)
+    ball = stlcost.box_mesh(4, 4, 4) + 8
+    t = np.concatenate([ball, hollow, cube()])
+    t = turned(t) if flip else t
+    assert stlcost.volume(t) == pytest.approx(8000 - 1000 + 64)
+    assert stlcost.quote(t).parts == 2
+
+
+def test_a_turned_part_inside_the_box_of_another_but_not_in_it():
+    # an L, and a cube in the corner the L leaves free
+    frame = np.array([[0, 0], [30, 0], [30, 5], [5, 5], [5, 30], [0, 30]], float)
+    faces = []
+    for i in range(6):
+        (ax, ay), (bx, by) = frame[i], frame[(i + 1) % 6]
+        faces += [[(ax, ay, 0), (bx, by, 0), (bx, by, 5)], [(ax, ay, 0), (bx, by, 5), (ax, ay, 5)]]
+    for a, b, c in ((0, 1, 2), (0, 2, 3), (0, 3, 4), (0, 4, 5)):
+        faces += [[(*frame[k], 5) for k in (a, b, c)], [(*frame[k], 0) for k in (c, b, a)]]
+    ell = np.array(faces, float)
+    assert stlcost.volume(ell) == pytest.approx(275 * 5)
+    other = turned(stlcost.box_mesh(4, 4, 4) + np.array([15.0, 15.0, 0.5]))
+    q = stlcost.quote(np.concatenate([ell, other]))
+    assert (q.volume_mm3, q.parts) == (pytest.approx(275 * 5 + 64), 2)
+
+
+def test_the_user_is_told_about_separate_parts():
+    assert stlcost.quote(cube()).warnings == ()
+    (note,) = stlcost.quote(np.concatenate([cube(), cube(10)])).warnings
+    assert "overlap" in note
+
+
+@pytest.mark.parametrize("damage", ["missing", "turned"])
+def test_a_mesh_that_is_not_closed_is_reported(damage):
+    t = cube()
+    if damage == "missing":
+        t = t[:-1]
+    else:
+        t[4] = t[4, ::-1].copy()
+    assert any("watertight" in n for n in stlcost.quote(t).warnings)
+
+
+def test_round_off_between_neighbours_is_not_a_hole():
+    t = cube() / 3
+    t[2] += 2e-15
+    assert stlcost.quote(t).warnings == ()
+
+
+# ---------------------------------------------------------------- numbers
+
+def test_far_from_the_origin():
+    t = stlcost.box_mesh(2.1, 2.1, 2.1) + 900000
+    for turn in range(3):
+        assert stlcost.volume(np.roll(t, turn, axis=1)) == pytest.approx(9.261, rel=1e-6)
+
+
+def test_small_integer_types_do_not_overflow():
+    t = stlcost.box_mesh(50, 50, 50)
+    assert stlcost.quote(t.astype("int16")).price == pytest.approx(stlcost.quote(t).price)
+
+
+def test_the_ascii_writer_keeps_every_digit(tmp_path):
+    t = stlcost.box_mesh(20, 20, 0.2) + 100000
+    stlcost.write_ascii_stl(tmp_path / "a.stl", t)
+    assert (stlcost.read_stl(tmp_path / "a.stl") == t).all()
+
+
+def test_a_flat_mesh_has_no_price():
+    with pytest.raises(ValueError, match="no volume"):
+        stlcost.quote(stlcost.box_mesh(20, 20, 0))
+
+
+@pytest.mark.parametrize("kw", [{"copies": 1.5}, {"copies": -1}, {"rate_mm3_s": -3}, {"price_per_kg": -20},
+                                {"machine_per_hour": -1}, {"margin": -2}]
+                         + [{k: v} for k in ("wall", "rate_mm3_s", "price_per_kg", "machine_per_hour", "margin", "infill", "copies")
+                            for v in (float("nan"), float("inf"))])
+def test_settings_that_make_no_sense(kw):
+    with pytest.raises(ValueError):
+        stlcost.quote(cube(), **kw)
+
+
+# ---------------------------------------------------------------- files
+
+@pytest.mark.parametrize("text", ["vertexX 30 0 0\nvertexX 0 30 0\nvertexX 0 0 30\n",
+                                  "vertex 30 0 0\nvertex 0 30 0\nvertex 0 0 30\n",
+                                  "solid a\n" + "vertex 1 2 3 4\n" * 3, "solid a\n" + "vertex 1 2 0x14\n" * 3,
+                                  "solid a\n" + "vertex 1 2 1_0\n" * 3])
+def test_text_that_only_looks_like_an_stl(tmp_path, text):
+    (tmp_path / "a.stl").write_text(text)
+    with pytest.raises(ValueError, match="not a valid STL"):
+        stlcost.read_stl(tmp_path / "a.stl")
+
+
+def test_a_spoiled_byte_is_not_dropped_from_a_number(tmp_path):
+    p = tmp_path / "a.stl"
+    stlcost.write_ascii_stl(p, cube())
+    p.write_bytes(p.read_bytes().replace(b"20.0", b"2\xff.0"))
+    with pytest.raises(ValueError):
+        stlcost.read_stl(p)
+
+
+@pytest.mark.parametrize("end", [b"\r", b"\r\n"])
+def test_other_line_ends_and_a_name_with_an_accent(tmp_path, end):
+    p = tmp_path / "a.stl"
+    stlcost.write_ascii_stl(p, cube(), name="parca")
+    p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes().replace(b"\n", end).replace(b"parca", b"par\xe7a"))
+    assert stlcost.volume(stlcost.read_stl(p)) == pytest.approx(8000)
