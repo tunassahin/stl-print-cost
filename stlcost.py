@@ -81,8 +81,14 @@ def write_binary_stl(path: str | Path, tris: np.ndarray) -> None:
 
 
 def volume(tris: np.ndarray) -> float:
-    """Enclosed volume (mm^3) by summing signed tetrahedra to the origin."""
-    return abs(np.einsum("ij,ij->i", tris[:, 0], np.cross(tris[:, 1], tris[:, 2])).sum()) / 6.0
+    """Enclosed volume (mm^3) of a closed, consistently oriented mesh."""
+    if len(tris) == 0:
+        return 0.0
+    # Any common origin works for a closed surface. Use a vertex to avoid
+    # cancellation between large terms when the part is far from (0, 0, 0).
+    local = np.subtract(tris, tris[0, 0], dtype=np.float64)
+    cross = np.cross(local[:, 1], local[:, 2])
+    return abs(np.einsum("ij,ij->i", local[:, 0], cross).sum()) / 6.0
 
 
 def surface_area(tris: np.ndarray) -> float:

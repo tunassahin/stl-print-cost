@@ -17,7 +17,7 @@ price       : 3.61  (margin 30%)
 ## How it works
 
 1. It reads the STL, binary or ASCII, and detects which one from the file layout.
-2. The volume comes from the divergence theorem (sum of signed tetrahedra from each facet to the origin), the surface area from facet cross products.
+2. For a closed, consistently oriented mesh, volume is the sum of signed tetrahedra from each facet to a common reference vertex, taken in absolute value. Using a local origin limits rounding errors for parts far from the coordinate origin. Surface area comes from facet cross products.
 3. The filament model:
    - shell volume = surface area × wall thickness *(capped at the part volume for thin parts)*
    - filament volume = shell + infill × (volume − shell)
